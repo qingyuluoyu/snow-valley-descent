@@ -85808,61 +85808,7 @@ function buildUI() {
 
   const santaBtn = document.getElementById('rwSanta');
   if (santaBtn && !SANTA_FN_URL) santaBtn.classList.add('hidden');
-  if (santaBtn) {
-    santaBtn.addEventListener('click', async function () {
-      const panel = document.getElementById('santaPanel');
-      const out = document.getElementById('santaText');
-      if (!panel || !out) return;
-      santaBtn.disabled = true;
-      santaBtn.textContent = '写信中…';
-      const stage1 = setTimeout(function () { santaBtn.textContent = '圣诞老人正在落笔…'; }, 8000);
-      const stage2 = setTimeout(function () { santaBtn.textContent = '还在写，别急…'; }, 20000);
-      panel.style.display = 'block';
-      out.textContent = '…';
-      let letter = '';
-      const ctrl = new AbortController();
-      const guard = setTimeout(function () { ctrl.abort(); }, 45000);
-      try {
-        const nm = (document.getElementById('rwName') || {}).value || '';
-        const wish = (document.getElementById('rwWish') || {}).value || '';
-        const r = await fetch(SANTA_FN_URL, {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            // 函数开着 JWT 校验时需要一个 token；anon key 本来就是公开的
-            authorization: 'Bearer ' + (ORN_SUPABASE.key || '')
-          },
-          signal: ctrl.signal,
-          body: JSON.stringify({
-            mode: 'wish',
-            name: nm || RUN.name || '滑雪者',
-            wish: (wish || '').trim()
-          })
-        });
-        const data = await r.json();
-        letter = cleanReply(data && data.text);
-        if (letter.length < 12) letter = '';
-      } catch (err) {
-        letter = '雪太大，信鸽没飞回来。再试一次？';
-      } finally {
-        clearTimeout(stage1); clearTimeout(stage2); clearTimeout(guard);
-      }
-      if (!letter) letter = '雪太大，信鸽没飞回来。再试一次？';
-      try {
-        const nm2 = ((document.getElementById('rwName') || {}).value || '').trim();
-        saveLetter({ t: Date.now(), route: RUN.route || '', name: nm2 || '滑雪者', text: letter, kind: 'wish' });
-      } catch (e) {}
-      out.textContent = '';
-      let i = 0;
-      const tick = setInterval(function () {
-        out.textContent += letter.charAt(i++);
-        if (i >= letter.length) clearInterval(tick);
-      }, 26);
-      santaBtn.disabled = false;
-      santaBtn.textContent = '再写一封';
-      try { santaBtn.classList.remove('hidden'); } catch (e) {}
-    });
-  }
+  if (santaBtn) santaBtn.addEventListener('click', function () { askSanta(true); });
   document.addEventListener('click', function (e) {
     const t = e.target;
     if (t && t.id === 'santaBoxBtn') {
@@ -86645,9 +86591,16 @@ async function fetchRetry(url, opts, tries) {
   throw last || new Error('network');
 }
 
+const SANTA_REPLY_ERROR = '雪太大，信鸽没飞回来。再试一次？';
 const LETTER_KEY = 'santa_letters_v1';
 function loadLetters() {
-  try { const a = JSON.parse(localStorage.getItem(LETTER_KEY) || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; }
+  try {
+    const letters = JSON.parse(localStorage.getItem(LETTER_KEY) || '[]');
+    if (!Array.isArray(letters)) return [];
+    return letters.filter(function (entry) { return entry && typeof entry.text === 'string' && entry.text !== SANTA_REPLY_ERROR; });
+  } catch (error) {
+    return [];
+  }
 }
 function saveLetter(entry) {
   try {
@@ -86737,6 +86690,63 @@ function cleanReply(raw) {
   t = t.replace(/<think[\s\S]*?<\/think>/g, '');
   t = t.replace(/<\/?think[^>]*>/g, '');
   return t.trim();
+}
+
+let santaReplyAnimation = 0;
+
+async function askSanta(animate) {
+  const btn = document.getElementById('rwSanta');
+  const panel = document.getElementById('santaPanel');
+  const out = document.getElementById('santaText');
+  if (!btn || btn.disabled || !panel || !out || !SANTA_FN_URL) return;
+
+  clearInterval(santaReplyAnimation);
+  btn.disabled = true;
+  btn.textContent = '写信中…';
+  panel.style.display = 'block';
+  out.textContent = '…';
+
+  const name = document.getElementById('rwName').value.trim() || RUN.name || '滑雪者';
+  const wish = document.getElementById('rwWish').value.trim();
+  const route = RUN.route || '';
+  const controller = new AbortController();
+  const deadline = setTimeout(function () { controller.abort(); }, 45000);
+  const slower = setTimeout(function () { btn.textContent = '圣诞老人正在落笔…'; }, 8000);
+  const slowest = setTimeout(function () { btn.textContent = '还在写，别急…'; }, 20000);
+
+  try {
+    const response = await fetch(SANTA_FN_URL, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + (ORN_SUPABASE.key || '') },
+      signal: controller.signal,
+      body: JSON.stringify({ mode: 'wish', name, wish })
+    });
+    if (!response.ok) throw new Error('Santa reply HTTP ' + response.status);
+    const data = await response.json();
+    const letter = typeof data?.text === 'string' ? cleanReply(data.text) : '';
+    if (letter.length < 12 || letter === SANTA_REPLY_ERROR) throw new Error('Invalid Santa reply');
+
+    saveLetter({ t: Date.now(), route, name, text: letter, kind: 'wish' });
+    if (animate && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      out.textContent = '';
+      let index = 0;
+      santaReplyAnimation = setInterval(function () {
+        out.textContent += letter.charAt(index++);
+        if (index >= letter.length) clearInterval(santaReplyAnimation);
+      }, 26);
+    } else {
+      out.textContent = letter;
+    }
+    btn.textContent = '再写一封';
+  } catch (error) {
+    out.textContent = SANTA_REPLY_ERROR;
+    btn.textContent = '重试回信';
+  } finally {
+    clearTimeout(deadline);
+    clearTimeout(slower);
+    clearTimeout(slowest);
+    btn.disabled = false;
+  }
 }
 
 async function rewardSubmitInner() {
@@ -87717,34 +87727,6 @@ function flatCloseReading() {
   const d = document.getElementById('rwDone'); if (d) d.classList.add('hidden');
 }
 
-function flatAskSanta() {
-  const btn = document.getElementById('rwSanta');
-  const panel = document.getElementById('santaPanel');
-  const out = document.getElementById('santaText');
-  if (!panel || !out) return;
-  if (btn) { btn.disabled = true; btn.textContent = '写信中…'; }
-  panel.style.display = 'block';
-  out.textContent = '…';
-  const nm = (document.getElementById('rwName') || {}).value || '';
-  const wish = (document.getElementById('rwWish') || {}).value || '';
-  const ctrl = new AbortController();
-  const guard = setTimeout(function () { ctrl.abort(); }, 45000);
-  fetch(SANTA_FN_URL, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: 'Bearer ' + (ORN_SUPABASE.key || '') },
-    signal: ctrl.signal,
-    body: JSON.stringify({ mode: 'wish', name: nm || RUN.name || '滑雪者', wish: (wish || '').trim() })
-  }).then(function (r) { return r.json(); }).then(function (data) {
-    return cleanReply(data && data.text);
-  }).catch(function () { return '雪太大，信鸽没飞回来。再试一次？'; }).then(function (letter) {
-    clearTimeout(guard);
-    if (!letter || letter.length < 12) letter = '雪太大，信鸽没飞回来。再试一次？';
-    try { saveLetter({ t: Date.now(), route: RUN.route || '', name: nm || '滑雪者', text: letter, kind: 'wish' }); } catch (e) {}
-    out.textContent = letter;
-    if (btn) { btn.disabled = false; btn.textContent = '再写一封'; }
-  });
-}
-
 function bindFlatUI() {
   const $id = function (x) { return document.getElementById(x); };
   const root = $id('flatRoot');
@@ -87782,7 +87764,7 @@ function bindFlatUI() {
   const tree = $id('rwTree'); if (tree) tree.addEventListener('click', function () { try { parent.postMessage({ type: 'viewTree' }, '*'); } catch (e) {} });
   const santaBtn = $id('rwSanta');
   if (santaBtn && !SANTA_FN_URL) santaBtn.classList.add('hidden');
-  if (santaBtn) santaBtn.addEventListener('click', flatAskSanta);
+  if (santaBtn) santaBtn.addEventListener('click', function () { askSanta(false); });
   const endRead = $id('endRead'); if (endRead) endRead.addEventListener('click', function () { flatCloseReading(); });
 
   document.addEventListener('click', function (e) {
